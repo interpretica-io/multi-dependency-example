@@ -186,6 +186,13 @@ dotnet publish "$ROOT/web/service-cs/webcs.csproj" "${WEB_CS_ARGS[@]}"
 cp "$ROOT/web/service-cs/out/service-cs" "$DIST_BIN/"
 fi
 
+if command -v riscv64-linux-gnu-as >/dev/null 2>&1 && command -v riscv64-linux-gnu-ld >/dev/null 2>&1; then
+    echo "==> riscv64 assembly example"
+    make -C "$ROOT/src/asm/riscv64"
+else
+    echo "riscv64 example skipped: no toolchain"
+fi
+
 echo
 echo "Done. Artifacts in dist/:"
 ls -1 "$DIST_LIB" "$DIST_BIN"
