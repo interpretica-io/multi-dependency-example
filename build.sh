@@ -186,6 +186,13 @@ dotnet publish "$ROOT/web/service-cs/webcs.csproj" "${WEB_CS_ARGS[@]}"
 cp "$ROOT/web/service-cs/out/service-cs" "$DIST_BIN/"
 fi
 
+if command -v aarch64-linux-gnu-as >/dev/null 2>&1 && command -v aarch64-linux-gnu-ld >/dev/null 2>&1; then
+    echo "==> arm64 assembly example"
+    make -C "$ROOT/src/arm64"
+else
+    echo "arm64 example skipped: no aarch64-linux-gnu-as/ld toolchain"
+fi
+
 echo
 echo "Done. Artifacts in dist/:"
 ls -1 "$DIST_LIB" "$DIST_BIN"

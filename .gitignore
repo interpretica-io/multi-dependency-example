@@ -91,3 +91,6 @@ web/service-cs/out/
 # Python
 __pycache__/
 *.pyc
+
+# arm64 example Makefile is source, not generated
+!src/arm64/Makefile

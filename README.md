@@ -284,3 +284,12 @@ every toolchain, and the executables go into `dist/bin` with an rpath to
   at the very first stage when it runs, and in the web tier each node answers
   only for itself (the condition in `forward` cuts off the hop to the upstream).
   The reference outputs above were taken from the code without these defects.
+
+## arm64 assembly example
+
+`src/arm64/hello.S` is a libc-free AArch64 hello (write, then exit).
+Build and run (needs `aarch64-linux-gnu-as/ld` and `qemu-aarch64`; skipped
+with a message when absent):
+
+    make -C src/arm64
+    ./scripts/run.sh arm64
