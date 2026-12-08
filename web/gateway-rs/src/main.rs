@@ -13,6 +13,15 @@ mod http;
 
 use std::net::TcpListener;
 use std::os::raw::c_int;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_LINE_BYTES: u64 = 8192;
+const MAX_CONNECTIONS: usize = 256;
+const MAX_HOPS: i32 = 6;
+
 
 extern "C" {
     /// Exported by librustcore (`#[no_mangle] pub extern "C" fn rust_step`).
@@ -39,6 +48,8 @@ fn main() {
         me.ring_lib, me.ring_symbol, upstream.name, upstream.port
     );
 
+    let active = Arc::new(AtomicUsize::new(0));
+
     for incoming in listener.incoming() {
         let mut stream = match incoming {
             Ok(stream) => stream,
@@ -48,44 +59,82 @@ fn main() {
             }
         };
 
+        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            continue; // over the cap: dropping the stream closes it at once
+        }
+        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+        let active = Arc::clone(&active);
+
         // A thread per connection, because the HTTP graph is a cycle: the
         // request this node forwards to service-go comes back to this very
         // process through service-cs. A single-threaded accept loop would sit
         // on its own answer until the read timeout fires.
         let upstream = upstream.clone();
         std::thread::spawn(move || {
-            let target = match read_request_line(&stream) {
-                Some(target) => target,
-                None => return,
-            };
-
-            let (path, value, hops) = http::parse_query(&target, 1.0, 6);
-            if path != "/ring" {
-                let _ = http::respond(&mut stream, "404 Not Found", "unknown path\n");
-                return;
-            }
-
-            let body = handle(value, hops, &upstream);
-            if let Err(e) = http::respond(&mut stream, "200 OK", &body) {
-                eprintln!("[gateway-rs] write failed: {e}");
-            }
+            serve(&mut stream, &upstream);
+            active.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-fn read_request_line(stream: &std::net::TcpStream) -> Option<String> {
-    use std::io::BufRead;
+enum Line {
+    Target(String),
+    TooLong,
+    Gone,
+}
+
+fn serve(stream: &mut std::net::TcpStream, upstream: &contract::Service) {
+    let target = match read_request_line(stream) {
+        Line::Target(target) => target,
+        Line::TooLong => {
+            let _ = http::respond(stream, "414 URI Too Long", "request line too long\n");
+            return;
+        }
+        Line::Gone => return,
+    };
+
+    let (path, value, hops) = http::parse_query(&target, 1.0, MAX_HOPS);
+    if path != "/ring" {
+        let _ = http::respond(stream, "404 Not Found", "unknown path\n");
+        return;
+    }
+    if !(0..=MAX_HOPS).contains(&hops) {
+        let _ = http::respond(stream, "400 Bad Request", "hops out of range\n");
+        return;
+    }
+
+    let body = handle(value, hops, upstream);
+    if let Err(e) = http::respond(stream, "200 OK", &body) {
+        eprintln!("[gateway-rs] write failed: {e}");
+    }
+}
+
+fn read_request_line(stream: &std::net::TcpStream) -> Line {
+    use std::io::{BufRead, Read};
 
     let mut line = String::new();
-    std::io::BufReader::new(stream).read_line(&mut line).ok()?;
+    let mut reader = std::io::BufReader::new(stream.take(MAX_LINE_BYTES));
+    match reader.read_line(&mut line) {
+        Ok(n) if n > 0 => {}
+        _ => return Line::Gone,
+    }
+    if !line.ends_with('\n') {
+        // Hit the byte limit before the line ended (or the peer stopped early).
+        return if line.len() as u64 >= MAX_LINE_BYTES { Line::TooLong } else { Line::Gone };
+    }
 
     // "GET /ring?value=1&hops=6 HTTP/1.1"
-    line.split_whitespace().nth(1).map(str::to_string)
+    match line.split_whitespace().nth(1) {
+        Some(t) => Line::Target(t.to_string()),
+        None => Line::Gone,
+    }
 }
 
 /// One hop of the web ring: transform the value through the ring's Rust stage,
 /// then hand it to the upstream service unless the hop budget is spent.
 fn handle(value: f64, hops: i32, upstream: &contract::Service) -> String {
+    let hops = hops.clamp(0, MAX_HOPS);
     let local = unsafe { rust_step(value, 0) };
 
     let mut body = format!(

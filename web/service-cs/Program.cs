@@ -29,7 +29,9 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 var app = builder.Build();
 
 app.MapGet("/ring", (double? value, int? hops) =>
-    Results.Text(Handle(value ?? 1.0, hops ?? 6, upstream), "text/plain"));
+    (hops ?? 6) is < 0 or > 6
+        ? Results.Text("hops out of range\n", "text/plain", null, 400)
+        : Results.Text(Handle(value ?? 1.0, hops ?? 6, upstream), "text/plain"));
 
 Console.WriteLine($"[service-cs] http://127.0.0.1:{me.Port}/ring");
 Console.WriteLine($"[service-cs] ffi -> {me.RingLib}:{me.RingSymbol}   "

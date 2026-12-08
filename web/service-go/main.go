@@ -19,6 +19,9 @@ import (
 
 const selfName = "service-go"
 
+// maxHops bounds the ring depth a client may ask for.
+const maxHops = 6
+
 func main() {
 	services, err := loadContract()
 	if err != nil {
@@ -38,6 +41,10 @@ func main() {
 	http.HandleFunc("/ring", func(w http.ResponseWriter, r *http.Request) {
 		value := floatParam(r, "value", 1.0)
 		hops := intParam(r, "hops", 6)
+		if hops < 0 || hops > maxHops {
+			http.Error(w, "hops out of range", http.StatusBadRequest)
+			return
+		}
 
 		w.Header().Set("Content-Type", "text/plain")
 		io.WriteString(w, handle(value, hops, upstream))
@@ -50,6 +57,10 @@ func main() {
 	server := &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", me.port),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    8192,
 	}
 	log.Fatal(server.ListenAndServe())
 }
@@ -57,6 +68,7 @@ func main() {
 // handle scales the value by the ring weight this node is wired to, then
 // passes what it got to the upstream service until the hop budget runs out.
 func handle(value float64, hops int, upstream service) string {
+	hops = max(0, min(hops, maxHops))
 	next := (value + 5) * ringWeight()
 
 	var body strings.Builder
