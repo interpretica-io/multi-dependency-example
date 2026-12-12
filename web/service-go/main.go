@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,10 +40,14 @@ func main() {
 	}
 
 	http.HandleFunc("/ring", func(w http.ResponseWriter, r *http.Request) {
-		value := floatParam(r, "value", 1.0)
-		hops := intParam(r, "hops", 6)
-		if hops < 0 || hops > maxHops {
-			http.Error(w, "hops out of range", http.StatusBadRequest)
+		value, err := floatParam(r, "value", 1.0)
+		if err != nil {
+			http.Error(w, "value must be a finite number", http.StatusBadRequest)
+			return
+		}
+		hops, err := intParam(r, "hops", maxHops)
+		if err != nil || hops < 0 || hops > maxHops {
+			http.Error(w, "hops must be an integer in 0..=6", http.StatusBadRequest)
 			return
 		}
 
@@ -128,20 +133,29 @@ func forward(value float64, hops int, upstream service) (float64, string, error)
 	return upstreamValue, trace.String(), nil
 }
 
-func floatParam(r *http.Request, name string, fallback float64) float64 {
-	if raw := r.URL.Query().Get(name); raw != "" {
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil {
-			return parsed
-		}
+// floatParam returns the finite float in the query parameter, the fallback
+// when it is absent, and an error when it does not parse or is NaN/Inf.
+func floatParam(r *http.Request, name string, fallback float64) (float64, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return fallback, nil
 	}
-	return fallback
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return 0, fmt.Errorf("%s is not finite", name)
+	}
+	return parsed, nil
 }
 
-func intParam(r *http.Request, name string, fallback int) int {
-	if raw := r.URL.Query().Get(name); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil {
-			return parsed
-		}
+// intParam returns the integer in the query parameter, the fallback when it
+// is absent, and an error when it is not an integer.
+func intParam(r *http.Request, name string, fallback int) (int, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return fallback, nil
 	}
-	return fallback
+	return strconv.Atoi(raw)
 }

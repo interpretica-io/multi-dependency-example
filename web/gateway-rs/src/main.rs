@@ -30,17 +30,29 @@ extern "C" {
 
 const SELF_NAME: &str = "gateway-rs";
 
+/// Report a fatal startup error on stderr and exit with status 1.
+fn die(msg: &str) -> ! {
+    eprintln!("[gateway-rs] {msg}");
+    std::process::exit(1);
+}
+
 fn main() {
     let services = contract::load();
-    let me = contract::find(&services, SELF_NAME)
-        .expect("gateway-rs must have a row in web/contract/services.tab")
-        .clone();
-    let upstream = contract::find(&services, &me.upstream)
-        .unwrap_or_else(|| panic!("upstream {} is not in the contract", me.upstream))
-        .clone();
+    let me = match contract::find(&services, SELF_NAME) {
+        Some(row) => row.clone(),
+        None => die(&format!(
+            "{SELF_NAME} must have a row in web/contract/services.tab"
+        )),
+    };
+    let upstream = match contract::find(&services, &me.upstream) {
+        Some(row) => row.clone(),
+        None => die(&format!("upstream {} is not in the contract", me.upstream)),
+    };
 
-    let listener = TcpListener::bind(("127.0.0.1", me.port))
-        .unwrap_or_else(|e| panic!("cannot bind 127.0.0.1:{}: {e}", me.port));
+    let listener = match TcpListener::bind(("127.0.0.1", me.port)) {
+        Ok(l) => l,
+        Err(e) => die(&format!("cannot bind 127.0.0.1:{}: {e}", me.port)),
+    };
 
     println!("[gateway-rs] http://127.0.0.1:{}/ring", me.port);
     println!(
@@ -94,15 +106,18 @@ fn serve(stream: &mut std::net::TcpStream, upstream: &contract::Service) {
         Line::Gone => return,
     };
 
-    let (path, value, hops) = http::parse_query(&target, 1.0, MAX_HOPS);
+    let (path, parsed) = http::parse_query(&target, 1.0, MAX_HOPS, MAX_HOPS);
     if path != "/ring" {
         let _ = http::respond(stream, "404 Not Found", "unknown path\n");
         return;
     }
-    if !(0..=MAX_HOPS).contains(&hops) {
-        let _ = http::respond(stream, "400 Bad Request", "hops out of range\n");
-        return;
-    }
+    let (value, hops) = match parsed {
+        Ok(v) => v,
+        Err(msg) => {
+            let _ = http::respond(stream, "400 Bad Request", msg);
+            return;
+        }
+    };
 
     let body = handle(value, hops, upstream);
     if let Err(e) = http::respond(stream, "200 OK", &body) {

@@ -48,20 +48,36 @@ pub fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Res
     stream.flush()
 }
 
-/// `/ring?value=1.5&hops=4` -> ("/ring", value, hops).
-pub fn parse_query(target: &str, mut value: f64, mut hops: i32) -> (&str, f64, i32) {
+/// `/ring?value=1.5&hops=4` -> ("/ring", Ok((value, hops))).
+/// A `value` that is not a finite float, or a `hops` that is not an integer
+/// in 0..=max_hops, yields Err with the reason; absent parameters take the
+/// defaults.
+pub fn parse_query(
+    target: &str,
+    default_value: f64,
+    default_hops: i32,
+    max_hops: i32,
+) -> (&str, Result<(f64, i32), &'static str>) {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, q),
         None => (target, ""),
     };
 
+    let mut value = default_value;
+    let mut hops = default_hops;
     for pair in query.split('&') {
         match pair.split_once('=') {
-            Some(("value", v)) => value = v.parse().unwrap_or(value),
-            Some(("hops", h)) => hops = h.parse().unwrap_or(hops),
+            Some(("value", v)) => match v.parse::<f64>() {
+                Ok(f) if f.is_finite() => value = f,
+                _ => return (path, Err("value must be a finite number\n")),
+            },
+            Some(("hops", h)) => match h.parse::<i32>() {
+                Ok(n) if (0..=max_hops).contains(&n) => hops = n,
+                _ => return (path, Err("hops must be an integer in 0..=6\n")),
+            },
             _ => {}
         }
     }
 
-    (path, value, hops)
+    (path, Ok((value, hops)))
 }
